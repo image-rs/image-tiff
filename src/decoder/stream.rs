@@ -294,7 +294,7 @@ pub struct Group4Reader<R: Read> {
     decoder: fax34::decoder::Group4Decoder<FaxBytes<R>>,
     line_buf: io::Cursor<Vec<u8>>,
     height: u32,
-    width: u16,
+    width: u32,
     y: u32,
 }
 
@@ -306,7 +306,7 @@ impl<R: Read> Group4Reader<R> {
         compressed_length: u64,
         fill_order: u16,
     ) -> crate::TiffResult<Self> {
-        let width = u16::try_from(dimensions.0)?;
+        let width = dimensions.0;
         let height = dimensions.1;
 
         Ok(Self {
@@ -314,7 +314,7 @@ impl<R: Read> Group4Reader<R> {
                 fax_byte_iter(reader, compressed_length, fill_order),
                 width,
             )?,
-            line_buf: io::Cursor::new(Vec::with_capacity(width.into())),
+            line_buf: io::Cursor::new(Vec::with_capacity(usize::try_from(width)?.div_ceil(8))),
             width,
             height,
             y: 0,
@@ -344,7 +344,12 @@ impl<R: Read> Read for Group4Reader<R> {
                     let transitions = fax34::decoder::pels(self.decoder.transition(), self.width);
 
                     let buffer = self.line_buf.get_mut();
-                    buffer.resize(usize::from(self.width).div_ceil(8), 0u8);
+                    buffer.resize(
+                        usize::try_from(self.width)
+                            .map_err(std::io::Error::other)?
+                            .div_ceil(8),
+                        0u8,
+                    );
 
                     let target = &mut buffer[..];
 
@@ -399,17 +404,19 @@ type OwnedBitReader = fax34::ByteReader<
 
 /// Decodes CCITT Group 3 (T.4) 1D compressed data line by line.
 ///
-/// The fax crate's `Group3Decoder` has a bug where `new()` doesn't consume the
-/// initial EOL marker, causing its lookup tables to destructively consume bits
-/// from the EOL when trying to decode run-length codes. We work around this by
-/// using the crate's lower-level `white::decode` / `black::decode` functions
-/// and handling EOL markers ourselves.
+/// The fax crate's `Group3Decoder` used to have a bug where `new()` doesn't
+/// consume the initial EOL marker, causing its lookup tables to destructively
+/// consume bits from the EOL when trying to decode run-length codes. We work
+/// around this by using the crate's lower-level `white::decode` /
+/// `black::decode` functions and handling EOL markers ourselves. (The bug
+/// was fixed upstream in fax 0.3.0; switching to `Group3Decoder` is left as
+/// future work.)
 #[cfg(feature = "fax")]
 pub struct Group3Reader {
     reader: OwnedBitReader,
     line_buf: io::Cursor<Vec<u8>>,
     height: u32,
-    width: u16,
+    width: u32,
     y: u32,
 }
 
@@ -421,7 +428,7 @@ impl Group3Reader {
         compressed_length: u64,
         fill_order: u16,
     ) -> crate::TiffResult<Self> {
-        let width = u16::try_from(dimensions.0)?;
+        let width = dimensions.0;
         let height = dimensions.1;
 
         // Buffer all compressed data and apply FillOrder bit reversal
@@ -442,7 +449,7 @@ impl Group3Reader {
 
         Ok(Self {
             reader: bit_reader,
-            line_buf: io::Cursor::new(Vec::with_capacity(width.into())),
+            line_buf: io::Cursor::new(Vec::with_capacity(usize::try_from(width)?.div_ceil(8))),
             width,
             height,
             y: 0,
@@ -463,10 +470,10 @@ impl Group3Reader {
     fn with_markup<R: fax34::BitReader>(
         decoder: fn(&mut R) -> Option<u16>,
         reader: &mut R,
-    ) -> Option<u16> {
-        let mut sum = 0u16;
+    ) -> Option<u32> {
+        let mut sum = 0u32;
         while let Some(n) = decoder(reader) {
-            sum = sum.checked_add(n)?;
+            sum = sum.checked_add(u32::from(n))?;
             if n < 64 {
                 return Some(sum);
             }
@@ -483,7 +490,7 @@ impl Read for Group3Reader {
         {
             // Decode one line of alternating white/black run-lengths
             let mut transitions = Vec::new();
-            let mut a0 = 0u16;
+            let mut a0 = 0u32;
             let mut is_white = true;
             loop {
                 let run = if is_white {
@@ -507,7 +514,9 @@ impl Read for Group3Reader {
             self.y += 1;
 
             // Convert transitions to packed bilevel output
-            let bytes_per_line = usize::from(self.width).div_ceil(8);
+            let bytes_per_line = usize::try_from(self.width)
+                .map_err(std::io::Error::other)?
+                .div_ceil(8);
             let buffer = self.line_buf.get_mut();
             buffer.clear();
             buffer.resize(bytes_per_line, 0u8);
