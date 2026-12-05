@@ -1145,6 +1145,13 @@ impl Image {
             return Err(TiffError::LimitsExceeded);
         }
 
+        // `TileWidth` is independent of the image width, so the packed row of a chunk is not
+        // bounded by the output buffer: a file of a few hundred bytes can ask for a row of many
+        // gigabytes here. Compare against the same limit as the compressed chunk above.
+        if layout.tiff_row_bytes > limits.intermediate_buffer_size {
+            return Err(TiffError::LimitsExceeded);
+        }
+
         let compression_method = self.compression_method;
         let photometric_interpretation = self.photometric_interpretation;
         let predictor = self.predictor;

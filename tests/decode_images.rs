@@ -702,6 +702,73 @@ fn test_too_many_value_bytes() {
     }
 }
 
+/// Decodes a crafted image and asserts that the decoder rejects it with `LimitsExceeded`.
+fn assert_limits_exceeded(image: &[u8], mut result: DecodingSampleBuffer) {
+    let mut decoder = Decoder::open(Cursor::new(image)).unwrap();
+    decoder.next_image().unwrap();
+
+    match decoder.read_image_to_buffer(&mut result) {
+        Err(tiff::TiffError::LimitsExceeded) => {}
+        unexpected => panic!("Unexpected result {unexpected:?}"),
+    }
+}
+
+#[test]
+fn test_huge_tile_width_row_bytes() {
+    // A 10x10 image with 4 samples per pixel, stored as one uncompressed tile, whose
+    // `TileWidth` (tag 322) is 4_211_081_232. `TileWidth` is independent of the image width,
+    // so the packed row of that tile is 4_211_081_232 * 4 samples * 12 bits / 8 = 25.2 GB.
+    // Decoding used to allocate the row, and the process could abort when the host refuses
+    // the allocation, which the caller cannot catch.
+    let image = [
+        73, 73, 42, 0, 8, 0, 0, 0, 11, 0, 0, 1, 4, 0, 1, 0, 0, 0, 10, 0, 0, 0, 1, 1, 4, 0, 1, 0, 0,
+        0, 10, 0, 0, 0, 2, 1, 3, 0, 4, 0, 0, 0, 146, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+        6, 1, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0, 21, 1, 3, 0, 1, 0, 0, 0, 4, 0, 0, 0, 28, 1, 3, 0, 1, 0,
+        0, 0, 1, 0, 0, 0, 66, 1, 4, 0, 1, 0, 0, 0, 16, 0, 0, 251, 67, 1, 4, 0, 1, 0, 0, 0, 10, 0,
+        0, 0, 68, 1, 4, 0, 1, 0, 0, 0, 154, 0, 0, 0, 69, 1, 4, 0, 1, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0,
+        0, 12, 0, 12, 0, 12, 0, 12, 0, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+        64,
+    ];
+
+    assert_limits_exceeded(&image, DecodingSampleBuffer::U8(vec![]));
+}
+
+#[test]
+fn test_huge_tile_width_float_predictor_row_bytes() {
+    // The same tile with 16 bit float samples and the floating point predictor, which packs
+    // the row in a branch of its own: 4_211_081_232 * 4 samples * 16 bits / 8 = 33.7 GB.
+    let image = [
+        73, 73, 42, 0, 8, 0, 0, 0, 13, 0, 0, 1, 4, 0, 1, 0, 0, 0, 10, 0, 0, 0, 1, 1, 4, 0, 1, 0, 0,
+        0, 10, 0, 0, 0, 2, 1, 3, 0, 4, 0, 0, 0, 170, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+        6, 1, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0, 21, 1, 3, 0, 1, 0, 0, 0, 4, 0, 0, 0, 28, 1, 3, 0, 1, 0,
+        0, 0, 1, 0, 0, 0, 61, 1, 3, 0, 1, 0, 0, 0, 3, 0, 0, 0, 66, 1, 4, 0, 1, 0, 0, 0, 16, 0, 0,
+        251, 67, 1, 4, 0, 1, 0, 0, 0, 10, 0, 0, 0, 68, 1, 4, 0, 1, 0, 0, 0, 186, 0, 0, 0, 69, 1, 4,
+        0, 1, 0, 0, 0, 16, 0, 0, 0, 83, 1, 3, 0, 4, 0, 0, 0, 178, 0, 0, 0, 0, 0, 0, 0, 16, 0, 16,
+        0, 16, 0, 16, 0, 3, 0, 3, 0, 3, 0, 3, 0, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+        64, 64, 64, 64,
+    ];
+
+    assert_limits_exceeded(&image, DecodingSampleBuffer::F16(vec![]));
+}
+
+#[test]
+fn test_huge_tile_width_discarded_sample_row_bytes() {
+    // The same tile with 8 bit samples, an RGB photometric interpretation and one extra
+    // sample that decoding discards, which packs the row in a branch of its own:
+    // 4_211_081_232 * 4 samples * 8 bits / 8 = 16.8 GB.
+    let image = [
+        73, 73, 42, 0, 8, 0, 0, 0, 12, 0, 0, 1, 4, 0, 1, 0, 0, 0, 10, 0, 0, 0, 1, 1, 4, 0, 1, 0, 0,
+        0, 10, 0, 0, 0, 2, 1, 3, 0, 4, 0, 0, 0, 158, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+        6, 1, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0, 21, 1, 3, 0, 1, 0, 0, 0, 4, 0, 0, 0, 28, 1, 3, 0, 1, 0,
+        0, 0, 1, 0, 0, 0, 66, 1, 4, 0, 1, 0, 0, 0, 16, 0, 0, 251, 67, 1, 4, 0, 1, 0, 0, 0, 10, 0,
+        0, 0, 68, 1, 4, 0, 1, 0, 0, 0, 168, 0, 0, 0, 69, 1, 4, 0, 1, 0, 0, 0, 16, 0, 0, 0, 82, 1,
+        3, 0, 1, 0, 0, 0, 166, 0, 0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 8, 0, 8, 0, 0, 0, 64, 64, 64, 64,
+        64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+    ];
+
+    assert_limits_exceeded(&image, DecodingSampleBuffer::U8(vec![]));
+}
+
 #[test]
 fn fuzzer_testcase5() {
     let image = [

@@ -1,6 +1,11 @@
 # Version 0.12.0 (unreleased)
 
 Fixes:
+- Decoding a tiled image with a large `TileWidth` no longer allocates a chunk row of that
+  size. A chunk row larger than `Limits::intermediate_buffer_size` now fails with
+  `LimitsExceeded`, the same limit the compressed chunk size already used. A few hundred
+  bytes of input could otherwise ask for tens of gigabytes, and the process could abort when
+  the host refuses the allocation.
 - Decoding a tiled image whose width is not a multiple of the tile width no
   longer corrupts the columns below the right border tiles when extra samples
   are discarded (e.g. RGB with an unspecified extra sample). The horizontal
