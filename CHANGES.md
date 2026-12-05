@@ -6,11 +6,20 @@ Fixes:
   are discarded (e.g. RGB with an unspecified extra sample). The horizontal
   tile padding was written past the end of the output row, spilling into the
   leftmost columns of the following row.
+- `WhiteIsZero` inversion of packed sub-byte and extended-depth samples now
+  inverts each N-bit sample rather than every bit of the byte (#363).
+- Extended-depth samples reconstructed with the horizontal predictor are
+  reduced modulo the declared bit depth, so they no longer exceed its maximum.
+  This also fixes a panic in `WhiteIsZero` decoding of such images (#399).
 
 Additions:
 - Added the `TiffHeader` type. It can be used to create a `Decoder` in a state
   before the first IFD and allows opening files at an arbitrary first IFD
   offset rather than one indicated by an encoded header at the start.
+- Added decoding of extended bit depths: 9 to 15 and 17 to 31 bits per sample
+  are unpacked to `u16` and `u32` (#363).
+- Sub-byte bit depths (1 to 7) are now accepted for all color types, not only
+  `Gray` (#363).
 
 Changes:
 - The IFD iteration methods on `Decoder` (`next_image`, `seek_to_image`, etc)
