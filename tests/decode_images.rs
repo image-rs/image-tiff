@@ -703,6 +703,69 @@ fn test_too_many_value_bytes() {
 }
 
 #[test]
+fn test_fp_predictor_tile_larger_than_image() {
+    // The floating point predictor packs the whole tile row, including the padding of a tile
+    // that is wider than the image: this image is 8x8 and its only tile is 16x16.
+    let path = PathBuf::from(TEST_IMAGE_DIR).join("fp-predictor-tile-larger-than-image.tif");
+    let img_file = File::open(path).expect("Cannot find test image!");
+    let mut decoder = Decoder::open(img_file).expect("Cannot create decoder");
+    decoder.next_image().unwrap();
+
+    let DecodingSampleBuffer::F32(values) = decoder.read_image().unwrap() else {
+        panic!("Expected float samples");
+    };
+    let expected: Vec<f32> = (0..64).map(|i| 400.0 + i as f32 / 8.0).collect();
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn test_fp16_predictor_tile_larger_than_image() {
+    let path = PathBuf::from(TEST_IMAGE_DIR).join("fp16-predictor-tile-larger-than-image.tif");
+    let img_file = File::open(path).expect("Cannot find test image!");
+    let mut decoder = Decoder::open(img_file).expect("Cannot create decoder");
+    decoder.next_image().unwrap();
+
+    let DecodingSampleBuffer::F16(values) = decoder.read_image().unwrap() else {
+        panic!("Expected float samples");
+    };
+    let expected: Vec<half::f16> = (0..64)
+        .map(|i| half::f16::from_f32(400.0 + i as f32 / 4.0))
+        .collect();
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn test_fp64_predictor_tile_larger_than_image() {
+    let path = PathBuf::from(TEST_IMAGE_DIR).join("fp64-predictor-tile-larger-than-image.tif");
+    let img_file = File::open(path).expect("Cannot find test image!");
+    let mut decoder = Decoder::open(img_file).expect("Cannot create decoder");
+    decoder.next_image().unwrap();
+
+    let DecodingSampleBuffer::F64(values) = decoder.read_image().unwrap() else {
+        panic!("Expected float samples");
+    };
+    let expected: Vec<f64> = (0..64).map(|i| 400.0 + i as f64 / 8.0).collect();
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn test_fp_predictor_border_tile() {
+    // Two tiles across, the right one covering only part of its width. The planes of that tile
+    // row were split at the stored width instead of the tile width, so 64 of the 192 samples
+    // came out wrong.
+    let path = PathBuf::from(TEST_IMAGE_DIR).join("fp-predictor-border-tile.tif");
+    let img_file = File::open(path).expect("Cannot find test image!");
+    let mut decoder = Decoder::open(img_file).expect("Cannot create decoder");
+    decoder.next_image().unwrap();
+
+    let DecodingSampleBuffer::F32(values) = decoder.read_image().unwrap() else {
+        panic!("Expected float samples");
+    };
+    let expected: Vec<f32> = (0..192).map(|i| 400.0 + i as f32 / 8.0).collect();
+    assert_eq!(values, expected);
+}
+
+#[test]
 fn fuzzer_testcase5() {
     let image = [
         73, 73, 42, 0, 8, 0, 0, 0, 8, 0, 0, 1, 4, 0, 1, 0, 0, 0, 100, 0, 0, 0, 1, 1, 4, 0, 1, 0, 0,

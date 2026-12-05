@@ -1,6 +1,10 @@
 # Version 0.12.0 (unreleased)
 
 Fixes:
+- The floating point predictor no longer decodes a tile that extends past the image edge
+  incorrectly. The byte planes of a chunk row were split at the width of the stored data
+  instead of the tile width, so the samples were read from the wrong offsets and the decoded
+  values were wrong. tiff 0.11.3 decoded the same files correctly.
 - Decoding a tiled image whose width is not a multiple of the tile width no
   longer corrupts the columns below the right border tiles when extra samples
   are discarded (e.g. RGB with an unspecified extra sample). The horizontal
