@@ -1164,6 +1164,13 @@ impl Image {
         let chunk_row_bytes: usize = layout.tiff_row_bytes;
         let data_row_bytes: usize = layout.chunk_row_bytes(data_dims.0)?;
 
+        // Some branches below allocate one encoded row of the chunk. Its width comes from
+        // TileWidth, which is independent of the image width, so bound it like the other
+        // intermediate buffers before allocating.
+        if chunk_row_bytes > limits.intermediate_buffer_size {
+            return Err(TiffError::LimitsExceeded);
+        }
+
         // TODO: Should these return errors instead?
         assert!(layout.minimum_row_stride >= data_row_bytes);
         assert!(buf.len() >= layout.row_stride * (data_dims.1 as usize - 1) + data_row_bytes);
