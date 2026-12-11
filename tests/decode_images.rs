@@ -1382,3 +1382,189 @@ fn test_cielab_rejects_non_uint_sample_format() {
         "CIELab with SampleFormat=Int must be rejected, not decoded"
     );
 }
+
+// ---- Tile width bounded by the intermediate buffer limit (#432) ----
+
+/// Build a little-endian, uncompressed, tiled 10x10 TIFF holding one tile of the given
+/// width (the tile length is 10). Tags whose values don't fit in the entry go after the
+/// IFD, then `tile_data`.
+fn build_tiled_tiff(
+    photometric: PhotometricInterpretation,
+    bits_per_sample: u16,
+    samples_per_pixel: u16,
+    extra_samples: &[u16],
+    sample_format: Option<SampleFormat>,
+    predictor: Option<u16>,
+    tile_width: u32,
+    tile_data: &[u8],
+) -> Vec<u8> {
+    enum V {
+        Short(Vec<u16>),
+        Long(u32),
+    }
+
+    let mut tags: Vec<(u16, V)> = vec![
+        (256, V::Long(10)), // ImageWidth
+        (257, V::Long(10)), // ImageLength
+        (
+            258,
+            V::Short(vec![bits_per_sample; samples_per_pixel.into()]),
+        ), // BitsPerSample
+        (259, V::Short(vec![1])), // Compression = None
+        (262, V::Short(vec![photometric.to_u16()])), // Photometric
+        (277, V::Short(vec![samples_per_pixel])), // SamplesPerPixel
+    ];
+    if let Some(p) = predictor {
+        tags.push((317, V::Short(vec![p]))); // Predictor
+    }
+    tags.push((322, V::Long(tile_width))); // TileWidth
+    tags.push((323, V::Long(10))); // TileLength
+    tags.push((324, V::Long(0))); // TileOffsets, patched below
+    tags.push((325, V::Long(tile_data.len() as u32))); // TileByteCounts
+    if !extra_samples.is_empty() {
+        tags.push((338, V::Short(extra_samples.to_vec()))); // ExtraSamples
+    }
+    if let Some(sf) = sample_format {
+        tags.push((339, V::Short(vec![sf.to_u16()]))); // SampleFormat
+    }
+
+    let ifd_size = 2 + tags.len() as u32 * 12 + 4;
+    let mut extra: Vec<u8> = Vec::new();
+    let extra_offset = 8 + ifd_size;
+    let mut entries: Vec<u8> = Vec::new();
+    let mut tile_offset_entry = 0;
+
+    for (tag, value) in &tags {
+        entries.extend_from_slice(&tag.to_le_bytes());
+        match value {
+            V::Long(v) => {
+                entries.extend_from_slice(&Type::LONG.to_u16().to_le_bytes());
+                entries.extend_from_slice(&1u32.to_le_bytes());
+                if *tag == 324 {
+                    tile_offset_entry = entries.len();
+                }
+                entries.extend_from_slice(&v.to_le_bytes());
+            }
+            V::Short(vs) => {
+                entries.extend_from_slice(&Type::SHORT.to_u16().to_le_bytes());
+                entries.extend_from_slice(&(vs.len() as u32).to_le_bytes());
+                let bytes: Vec<u8> = vs.iter().flat_map(|v| v.to_le_bytes()).collect();
+                if bytes.len() <= 4 {
+                    let mut field = [0u8; 4];
+                    field[..bytes.len()].copy_from_slice(&bytes);
+                    entries.extend_from_slice(&field);
+                } else {
+                    let offset = extra_offset + extra.len() as u32;
+                    entries.extend_from_slice(&offset.to_le_bytes());
+                    extra.extend_from_slice(&bytes);
+                }
+            }
+        }
+    }
+
+    let tile_offset = extra_offset + extra.len() as u32;
+    entries[tile_offset_entry..tile_offset_entry + 4].copy_from_slice(&tile_offset.to_le_bytes());
+
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"II");
+    buf.extend_from_slice(&42u16.to_le_bytes());
+    buf.extend_from_slice(&8u32.to_le_bytes());
+    buf.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&entries);
+    buf.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+    buf.extend_from_slice(&extra);
+    buf.extend_from_slice(tile_data);
+    buf
+}
+
+/// A tile width whose encoded row is far over the default 128 MiB intermediate buffer
+/// limit, but still fits a 32-bit `usize` at up to 4 bytes a pixel.
+const HUGE_TILE_WIDTH: u32 = 200_000_000;
+
+fn assert_limits_exceeded(data: &[u8]) {
+    let mut decoder = Decoder::open(Cursor::new(data)).unwrap();
+    decoder.next_image().unwrap();
+    match decoder.read_image() {
+        Err(tiff::TiffError::LimitsExceeded) => {}
+        other => panic!("expected LimitsExceeded, got {other:?}"),
+    }
+}
+
+#[test]
+fn huge_tile_width_with_extra_samples_exceeds_limits() {
+    // The case from #432: RGB with an unspecified extra sample, so each encoded row is
+    // read into a temporary buffer before the extra sample is discarded.
+    let data = build_tiled_tiff(
+        PhotometricInterpretation::RGB,
+        8,
+        4,
+        &[0],
+        None,
+        None,
+        HUGE_TILE_WIDTH,
+        &[0; 64],
+    );
+    assert_limits_exceeded(&data);
+}
+
+#[test]
+fn huge_tile_width_with_extended_depth_exceeds_limits() {
+    // 12-bit samples are unpacked from a temporary row buffer.
+    let data = build_tiled_tiff(
+        PhotometricInterpretation::BlackIsZero,
+        12,
+        1,
+        &[],
+        None,
+        None,
+        HUGE_TILE_WIDTH,
+        &[0; 64],
+    );
+    assert_limits_exceeded(&data);
+}
+
+#[test]
+fn huge_tile_width_with_floating_point_predictor_exceeds_limits() {
+    // The floating point predictor decodes each padded row from a temporary buffer.
+    let data = build_tiled_tiff(
+        PhotometricInterpretation::BlackIsZero,
+        32,
+        1,
+        &[],
+        Some(SampleFormat::IEEEFP),
+        Some(3),
+        HUGE_TILE_WIDTH,
+        &[0; 64],
+    );
+    assert_limits_exceeded(&data);
+}
+
+#[test]
+fn padded_tile_with_extra_samples_still_decodes() {
+    // A 16x10 tile over a 10x10 RGB image with an unspecified extra sample: the same
+    // branch as above at an ordinary width, so the limit only rejects oversized rows.
+    let mut tile = Vec::new();
+    for y in 0..10u8 {
+        for x in 0..16u8 {
+            tile.extend_from_slice(&[x, y, x + y, 255]);
+        }
+    }
+    let data = build_tiled_tiff(
+        PhotometricInterpretation::RGB,
+        8,
+        4,
+        &[0],
+        None,
+        None,
+        16,
+        &tile,
+    );
+    let mut decoder = Decoder::open(Cursor::new(&data)).unwrap();
+    decoder.next_image().unwrap();
+    let DecodingSampleBuffer::U8(pixels) = decoder.read_image().unwrap() else {
+        panic!("expected U8 buffer");
+    };
+    assert_eq!(pixels.len(), 10 * 10 * 3);
+    // Last pixel of the last row: x = 9, y = 9.
+    assert_eq!(&pixels[pixels.len() - 3..], &[9, 9, 18]);
+}

@@ -6,6 +6,10 @@ Fixes:
   are discarded (e.g. RGB with an unspecified extra sample). The horizontal
   tile padding was written past the end of the output row, spilling into the
   leftmost columns of the following row.
+- A huge `TileWidth` no longer makes the decoder allocate an encoded row of that
+  width, which could abort the process on a file of about 1 KiB. The row is now
+  bounded by `Limits::intermediate_buffer_size` and fails with
+  `LimitsExceeded` (#432).
 
 Additions:
 - Added the `TiffHeader` type. It can be used to create a `Decoder` in a state
